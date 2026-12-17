@@ -1,0 +1,123 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smart Roster</title><style>
+body{font:14px system-ui,sans-serif;margin:16px;background:#fff;color:#17252f}
+h1{margin:0 0 8px;font-size:22px}button,select,input{font:inherit;padding:5px 8px;margin:2px}
+nav button[aria-pressed=true]{background:#0b6e69;color:#fff}
+.wrap{overflow:auto;max-height:70vh;border:1px solid #cbd5da}
+table{border-collapse:collapse}td,th{border:1px solid #dde4e8;padding:4px 6px;text-align:center;white-space:nowrap}
+th{position:sticky;top:0;background:#eef3f4}td:first-child{position:sticky;left:0;background:#fff;text-align:left}
+.Work{background:#dff3e4}.Off{background:#eceff1}.Leave{background:#ffe2b8}.CompOff{background:#e8defa}.Holiday{background:#d6eafa}
+.hard{color:#b3261e}.soft{color:#8a5a00}.info{color:#315a75}.bad{background:#ffd5d2}
+[data-e]{cursor:pointer}textarea{width:100%;height:50vh}
+</style></head><body>
+<h1>Smart Roster</h1>
+<div>Month <input type="month" id="month" value="2027-01">
+<button id="publish">Publish roster</button> <button id="csv">Export CSV</button> <button id="reset">Reset sample data</button></div>
+<p id="summary" role="status"></p><nav id="tabs"></nav><div id="view"></div>
+<script src="scheduler.js"></script><script>
+const $=id=>document.getElementById(id), KEY='roster-v2';
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let data, published, tab='Company', filter='', days, note='';
+try{data=JSON.parse(localStorage.getItem(KEY));published=JSON.parse(localStorage.getItem(KEY+'p'))}catch{}
+data=data||sampleData();
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(data));localStorage.setItem(KEY+'p',JSON.stringify(published||null))}catch{}};
+const emp=id=>data.employees.find(e=>e.id===id), brand=id=>data.brands.find(b=>b.id===id);
+const hard=ds=>ds.flatMap(d=>d.issues).filter(i=>i.level==='hard').length;
+function change(fn){
+  const before=hard(generate(data,$('month').value)); fn(); save();
+  const after=hard(generate(data,$('month').value));
+  note=`Last change: hard gaps ${before} → ${after}.`; render();
+}
+const DOW=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map((d,i)=>[String(i),d]);
+const opts=(list,sel)=>list.map(([v,t])=>`<option value="${esc(v)}" ${v===sel?'selected':''}>${esc(t)}</option>`).join('');
+const table=(head,rows)=>`<div class="wrap"><table><tr>${head.map(h=>`<th>${h}</th>`).join('')}</tr>${rows.join('')}</table></div>`;
+const dayHead=()=>days.map(d=>`${+d.date.slice(8)}<br>${'SMTWTFS'[d.dow]}${d.hol?' 🎉':''}`);
+function grid(list){
+  return '<p>Click a cell to cycle: Auto, Work, Off, Leave, CompOff.</p>'+table(['Employee',...dayHead()],list.map(e=>
+    `<tr><td>${esc(e.name)}${e.reliever?' (reliever)':''}</td>${days.map(d=>{const s=d.status[e.id];
+    return `<td class="${s}" data-e="${e.id}" data-d="${d.date}" title="${d.load[e.id]} processes">${{Work:'W',Off:'O',Leave:'L',CompOff:'C',Holiday:'H'}[s]}</td>`}).join('')}</tr>`));
+}
+function coverage(reqs){
+  return table(['Brand / process',...dayHead()],reqs.map(r=>`<tr><td>${esc(brand(r.brand)?.name)} ${esc(r.process)}</td>${days.map(d=>{
+    const s=d.slots.find(x=>x.brand===r.brand&&x.process===r.process);
+    return s?`<td class="${s.staff.length<s.need?'bad':'Work'}" title="${esc(s.staff.map(i=>emp(i).name).join(', '))}">${s.staff.length}/${s.need}</td>`:'<td class="Off">–</td>'}).join('')}</tr>`))+'<p>Hover a cell to see who is working.</p>';
+}
+function render(){
+  days=generate(data,$('month').value);
+  const all=days.flatMap(d=>d.issues), count=l=>all.filter(i=>i.level===l).length;
+  const state=published?.month===$('month').value?(published.snap===JSON.stringify(days.map(d=>d.status))?'Published':'Changed since publish'):'Draft';
+  $('summary').innerHTML=`<b>${state}</b>. <span class="hard">${count('hard')} hard conflicts</span>, <span class="soft">${count('soft')} preference overrides</span>. ${note}`;
+  $('tabs').innerHTML=['Company','Pod','Employee','Brand','Process','Conflicts','Manage','Data'].map(t=>`<button aria-pressed="${t===tab}" data-tab="${t}">${t}</button>`).join('');
+  const lists={Pod:data.pods.map(p=>[p.id,`${p.name} (lead ${p.lead})`]),Employee:data.employees.map(e=>[e.id,e.name]),
+    Brand:data.brands.map(b=>[b.id,b.name]),Process:[...new Set(data.reqs.map(r=>r.process))].map(p=>[p,p])};
+  let h='';
+  if(lists[tab]){ if(!lists[tab].some(x=>x[0]===filter)) filter=lists[tab][0]?.[0]; h=`<select id="filter">${opts(lists[tab],filter)}</select>`; }
+  if(tab==='Company') h=grid(data.employees);
+  if(tab==='Pod') h+=grid(data.employees.filter(e=>e.pod===filter));
+  if(tab==='Employee') h+=grid(data.employees.filter(e=>e.id===filter))+table(['Brand','Process'],data.assignments.filter(a=>a.emp===filter).map(a=>`<tr><td>${esc(brand(a.brand)?.name)}</td><td>${esc(a.process)}</td></tr>`));
+  if(tab==='Brand') h+=coverage(data.reqs.filter(r=>r.brand===filter))+table(['Process','Assigned','Calendar'],data.assignments.filter(a=>a.brand===filter).map(a=>`<tr><td>${esc(a.process)}</td><td>${esc(emp(a.emp)?.name)}</td><td>${CALS[data.reqs.find(r=>r.brand===filter&&r.process===a.process)?.calendar]||''}</td></tr>`));
+  if(tab==='Process') h+=coverage(data.reqs.filter(r=>r.process===filter));
+  if(tab==='Conflicts') h=table(['Date','Level','Issue','Suggested action'],['hard','soft','info'].flatMap(l=>all.filter(i=>i.level===l)).map(i=>`<tr class="${i.level}"><td>${i.date}</td><td>${i.level}</td><td>${esc(i.text)}</td><td>${esc(i.fix)}</td></tr>`));
+  if(tab==='Manage'){
+    const E=opts(data.employees.map(e=>[e.id,e.name])), B=opts(data.brands.map(b=>[b.id,b.name]));
+    h=`<h3>Leave or comp-off</h3><select id="le">${E}</select><input type="date" id="ld"><select id="lt">${opts([['Leave','Leave'],['CompOff','Comp-off']])}</select><button id="addLeave">Add</button>
+    <h3>Public holiday</h3><input type="date" id="hd"><button id="addHol">Add / remove</button> ${data.holidays.join(', ')}
+    <h3>Process rule and assignment</h3><select id="ab">${B}</select><input id="ap" placeholder="Process" value="CS"><select id="ae">${E}</select>
+    <select id="ac">${opts(Object.entries(CALS))}</select> Min <input id="am" type="number" min="1" value="1" style="width:4em">
+    Shift <select id="as">${opts([['Day','Day'],['Night','Night']])}</select><button id="assign">Save assignment</button><button id="unassign">Remove assignment</button>
+    <h3>Employee (same name edits)</h3><input id="en" placeholder="Name"><select id="ep">${opts(data.pods.map(p=>[p.id,p.name]))}</select>
+    Weekly off <select id="ew">${opts(DOW)}</select> Unavailable <select id="eu">${opts([['','None'],...DOW])}</select>
+    <label><input type="checkbox" id="er">Reliever</label><button id="saveEmp">Save</button><button id="delEmp">Remove</button>
+    <h3>Brand</h3><input id="bn" placeholder="Brand name"><button id="saveBrand">Add</button><button id="delBrand">Remove</button>
+    <h3>Pod and lead (same name edits)</h3><input id="pn" placeholder="Pod name"><input id="pl" placeholder="Lead"><button id="savePod">Save</button><button id="delPod">Remove</button>
+    <h3>Leaves</h3>${data.leaves.map((l,i)=>`<div>${esc(emp(l.emp)?.name)}, ${l.date}, ${l.type} <button data-del="${i}">Remove</button></div>`).join('')}`;
+  }
+  if(tab==='Data') h=`<p>Edit employees, pods, brands, weekly offs, rules (dayMin: 0 = Sunday) and assignments, then save.</p><textarea id="json">${esc(JSON.stringify(data,null,1))}</textarea><button id="saveJson">Save data</button>`;
+  $('view').innerHTML=h;
+}
+document.addEventListener('click',ev=>{
+  const t=ev.target, v=id=>$(id).value;
+  if(t.dataset.tab){tab=t.dataset.tab;filter='';render()}
+  else if(t.dataset.e){const k=t.dataset.e+'|'+t.dataset.d, seq=[undefined,'Work','Off','Leave','CompOff'];
+    change(()=>{const nx=seq[(seq.indexOf(data.overrides[k])+1)%5]; nx?data.overrides[k]=nx:delete data.overrides[k]})}
+  else if(t.dataset.del) change(()=>data.leaves.splice(+t.dataset.del,1));
+  else if(t.id==='addLeave'&&v('ld')) change(()=>{delete data.overrides[v('le')+'|'+v('ld')];data.leaves.push({emp:v('le'),date:v('ld'),type:v('lt')})});
+  else if(t.id==='addHol'&&v('hd')){const d=v('hd');change(()=>data.holidays=data.holidays.includes(d)?data.holidays.filter(x=>x!==d):[...data.holidays,d])}
+  else if(t.id==='assign'||t.id==='unassign'){
+    const a={brand:v('ab'),process:v('ap').trim().toUpperCase(),emp:v('ae')}, cal=v('ac'), min=+v('am')||1, add=t.id==='assign', shift=v('as');
+    const same=(x,y)=>x.brand===y.brand&&x.process===y.process;
+    if(a.process) change(()=>{
+      data.assignments=data.assignments.filter(x=>!(same(x,a)&&x.emp===a.emp));
+      if(!add) return;
+      data.assignments.push(a);
+      const r=data.reqs.find(x=>same(x,a));
+      r?Object.assign(r,{calendar:cal,min,shift}) :data.reqs.push({brand:a.brand,process:a.process,calendar:cal,min,shift,dayMin:{}});
+    });
+  }
+  else if(/^(save|del)(Emp|Brand|Pod)$/.test(t.id)){
+    const [,act,kind]=t.id.match(/^(save|del)(\w+)$/), list={Emp:'employees',Brand:'brands',Pod:'pods'}[kind];
+    const name=v({Emp:'en',Brand:'bn',Pod:'pn'}[kind]).trim(); if(!name) return;
+    const old=data[list].find(x=>x.name.toLowerCase()===name.toLowerCase());
+    if(act==='del'){
+      if(!old) return alert('No match for '+name);
+      if(kind==='Pod'&&data.employees.some(e=>e.pod===old.id)) return alert('Move its employees to another pod first.');
+      change(()=>{data[list]=data[list].filter(x=>x!==old);
+        if(kind==='Emp'){data.assignments=data.assignments.filter(a=>a.emp!==old.id);data.leaves=data.leaves.filter(l=>l.emp!==old.id)}
+        if(kind==='Brand'){data.assignments=data.assignments.filter(a=>a.brand!==old.id);data.reqs=data.reqs.filter(r=>r.brand!==old.id)}});
+    } else {
+      const item={id:old?.id||kind+Date.now(),name};
+      if(kind==='Emp') Object.assign(item,{pod:v('ep'),weeklyOff:[+v('ew')],unavailable:v('eu')===''?[]:[+v('eu')],reliever:$('er').checked});
+      if(kind==='Pod') item.lead=v('pl');
+      change(()=>old?Object.assign(old,item):data[list].push(item));
+    }
+  }
+  else if(t.id==='saveJson'){try{const d=JSON.parse(v('json'));generate(d,$('month').value);change(()=>data=d)}catch(e){alert('Data not saved: '+e.message)}}
+  else if(t.id==='publish'){const n=hard(days); if(n) alert(`Fix ${n} hard conflicts before publishing.`);
+    else{published={month:$('month').value,snap:JSON.stringify(days.map(d=>d.status))};save();render()}}
+  else if(t.id==='reset'&&confirm('Replace your data with the sample data?')){data=sampleData();published=null;note='';save();render()}
+  else if(t.id==='csv'){const rows=[['Employee',...days.map(d=>d.date)],...data.employees.map(e=>[e.name,...days.map(d=>d.status[e.id])])];
+    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n')]));a.download=`roster-${$('month').value}.csv`;a.click()}
+});
+document.addEventListener('change',e=>{if(e.target.id==='filter'){filter=e.target.value;render()}if(e.target.id==='month'&&e.target.value){note='';render()}});
+render();
+</script></body></html>
